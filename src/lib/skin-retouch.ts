@@ -349,9 +349,9 @@ function buildProtectedSkinMask(
       const chromaWeight = 1 - smoothstep(ref.valid ? 14 : 20, ref.valid ? 29 : 36, dChroma);
       if (chromaWeight <= 0.01) continue;
 
-      // Protect dark hair, mustache, beard, eyebrows, pupils, eyelashes, and deep nostrils
-      const darkThreshold = Math.max(30, ref.refY * 0.48);
-      const lumWeight = smoothstep(darkThreshold * 0.74, darkThreshold * 1.18, lum);
+      // Protect dark hair, mustache, beard stubble, eyebrows, pupils, eyelashes, and deep nostrils
+      const darkThreshold = Math.max(38, ref.refY * 0.68);
+      const lumWeight = smoothstep(darkThreshold * 0.78, darkThreshold * 1.18, lum);
 
       // Protect lips
       const inLipBox =
@@ -368,7 +368,7 @@ function buildProtectedSkinMask(
       // Edge guard: keeps eye outlines, eyelashes, nostril edges, beard strands untouched
       const gx = Math.abs(yCh[i + 1] - yCh[i - 1]);
       const gy = Math.abs(yCh[i + width] - yCh[i - width]);
-      const edgeProtect = 1 - smoothstep(22, 56, gx + gy);
+      const edgeProtect = 1 - smoothstep(18, 46, gx + gy);
 
       rawMask[i] = spatialWeight * chromaWeight * lumWeight * lipProtect * edgeProtect;
 
@@ -402,13 +402,14 @@ function renderSharpToneProjection(
   rSkinWide: Float32Array,
   gSkinWide: Float32Array,
   bSkinWide: Float32Array,
+  ySkinMid: Float32Array,
   ySkinWide: Float32Array,
   ySkinMacro: Float32Array,
   skinMask: Float32Array,
   underEyeMask: Float32Array,
   ref: { refR: number; refG: number; refB: number; refY: number },
   weights: ConcernWeights,
-  stageFactor: number, // ~0.62 for 8 weeks, ~0.92 for 12 weeks
+  stageFactor: number, // ~0.64 for 8 weeks, ~0.95 for 12 weeks
 ): string {
   const { width, height, data } = sourceData;
   const outCanvas = document.createElement("canvas");
@@ -427,9 +428,8 @@ function renderSharpToneProjection(
   const refNormG = ref.refG / refSum;
   const refNormB = ref.refB / refSum;
 
-  const spotLiftStrength = clamp01(0.62 * stageFactor * weights.pigmentation);
-  const macroSpotStrength = clamp01(0.42 * stageFactor * weights.pigmentation);
-  const underEyeLiftStrength = clamp01(0.68 * stageFactor * weights.darkCircles);
+  const spotLiftStrength = clamp01(0.68 * stageFactor * weights.pigmentation);
+  const underEyeLiftStrength = clamp01(0.62 * stageFactor * weights.darkCircles);
   const rednessStrength = clamp01(0.68 * stageFactor * weights.redness);
   const chromaAlignStrength = clamp01(0.42 * stageFactor * weights.pigmentation);
 
@@ -461,52 +461,47 @@ function renderSharpToneProjection(
     // Highlight guard prevents already bright areas from clipping white
     const highlightGuard = 1 - smoothstep(182, 232, origY);
 
-    // Compute desired luminance gain purely from masked healthy skin neighbors
-    let targetY = origY;
+    // Smooth Gain Field: compute luminance gain from MID-scale skin tone (NOT origY)
+    // so fine pores, grain, and 3D contours retain 100.0% of their original micro-contrast!
+    const midY = Math.max(20, ySkinMid[i]);
+    let targetMidY = midY;
 
-    // 1. Dark-spot & localized hyperpigmentation shadow lifting
-    const localDeficit = ySkinWide[i] - origY;
-    if (localDeficit > 2) {
-      const ratio = (0.35 + 0.65 * clamp01(localDeficit / 28)) * spotLiftStrength;
-      targetY += localDeficit * ratio * highlightGuard;
+    // 1. Dark-spot & localized hyperpigmentation patch lifting (patches > ~6px)
+    const localDeficit = ySkinWide[i] - midY;
+    if (localDeficit > 4) {
+      const ratio = clamp01((localDeficit - 4) / 22) * spotLiftStrength;
+      targetMidY += localDeficit * ratio * highlightGuard;
     }
 
-    // 2. Broad tan / melasma patch evening toward masked macro skin tone
-    const macroDeficit = ySkinMacro[i] - origY;
-    if (macroDeficit > 3.5) {
-      const macroRatio = (0.3 + 0.7 * clamp01(macroDeficit / 36)) * macroSpotStrength;
-      targetY += macroDeficit * macroRatio * highlightGuard;
-    }
-
-    // 3. Targeted under-eye dark circle lift toward healthy cheek brightness
+    // 2. Targeted under-eye dark circle lift toward healthy cheek brightness
     const eyeW = underEyeMask[i];
     if (eyeW > 0.02) {
-      const healthyCheekY = Math.max(ySkinMacro[i], ref.refY * 0.98);
-      const eyeDeficit = healthyCheekY - targetY;
-      if (eyeDeficit > 2) {
+      const healthyCheekY = Math.max(ySkinMacro[i], ref.refY * 0.96);
+      const eyeDeficit = healthyCheekY - targetMidY;
+      if (eyeDeficit > 3) {
         const sev = clamp01(eyeDeficit / 32);
-        targetY += eyeDeficit * eyeW * underEyeLiftStrength * (0.45 + 0.55 * sev) * highlightGuard;
+        targetMidY +=
+          eyeDeficit * eyeW * underEyeLiftStrength * (0.45 + 0.55 * sev) * highlightGuard;
       }
     }
 
-    // Apply multiplicative luminance gain -> preserves 100.0% of fine pores & pixel sharpness!
-    const rawGain = targetY / origY;
-    const clampedGain = Math.max(1.0, Math.min(1.36, rawGain));
+    // Apply smooth multiplicative luminance gain -> ZERO pore blurring, ZERO contour washout!
+    const rawGain = targetMidY / midY;
+    const clampedGain = Math.max(1.0, Math.min(1.26, rawGain));
     const gain = 1 + (clampedGain - 1) * m;
 
     let r = origR * gain;
     let g = origG * gain;
     let b = origB * gain;
 
-    // 4. Chroma-only dark spot & under-eye hue balancing (keeps 100% sharpness!)
+    // 3. Chroma-only dark spot & under-eye hue balancing (triggered ONLY on pigmented/eye zones)
     const curSum = r + g + b;
-    if (curSum > 20) {
+    if (curSum > 20 && (localDeficit > 4 || eyeW > 0.1)) {
       const targetColorSum = Math.max(30, rSkinWide[i] + gSkinWide[i] + bSkinWide[i]);
       const localNormR = rSkinWide[i] / targetColorSum;
       const localNormG = gSkinWide[i] / targetColorSum;
       const localNormB = bSkinWide[i] / targetColorSum;
 
-      // Blend target chroma slightly toward healthy reference hue in under-eye/pigmented areas
       const eyeHueMix = eyeW * 0.45;
       const idealNormR = localNormR * (1 - eyeHueMix) + refNormR * eyeHueMix;
       const idealNormG = localNormG * (1 - eyeHueMix) + refNormG * eyeHueMix;
@@ -516,8 +511,8 @@ function renderSharpToneProjection(
       const curNormG = g / curSum;
       const curNormB = b / curSum;
 
-      const hueShift =
-        m * Math.min(0.45, chromaAlignStrength * (localDeficit > 3 || eyeW > 0.1 ? 1.15 : 0.45));
+      const zoneTrigger = Math.max(clamp01((localDeficit - 4) / 14), eyeW);
+      const hueShift = m * Math.min(0.42, chromaAlignStrength * zoneTrigger);
 
       r = curSum * (curNormR + (idealNormR - curNormR) * hueShift);
       g = curSum * (curNormG + (idealNormG - curNormG) * hueShift);
@@ -632,10 +627,12 @@ export async function generateSkinProjections(
       ref,
     );
 
+    const midR = Math.max(4, Math.round(width * 0.01));
     const wideR = Math.max(12, Math.round(width * 0.032));
     const macroR = Math.max(24, Math.round(width * 0.07));
 
     // Normalized masked denominators prevent wall/window/hair bleeding into skin estimates
+    const denMid = boxBlurChannel(boxBlurChannel(mask, width, height, midR), width, height, midR);
     const denWide = boxBlurChannel(
       boxBlurChannel(mask, width, height, wideR),
       width,
@@ -652,6 +649,7 @@ export async function generateSkinProjections(
     const rSkinWide = maskedSmoothChannel(rCh, mask, denWide, width, height, wideR);
     const gSkinWide = maskedSmoothChannel(gCh, mask, denWide, width, height, wideR);
     const bSkinWide = maskedSmoothChannel(bCh, mask, denWide, width, height, wideR);
+    const ySkinMid = maskedSmoothChannel(yCh, mask, denMid, width, height, midR);
     const ySkinWide = maskedSmoothChannel(yCh, mask, denWide, width, height, wideR);
     const ySkinMacro = maskedSmoothChannel(yCh, mask, denMacro, width, height, macroR);
 
@@ -662,6 +660,7 @@ export async function generateSkinProjections(
       rSkinWide,
       gSkinWide,
       bSkinWide,
+      ySkinMid,
       ySkinWide,
       ySkinMacro,
       mask,
@@ -676,6 +675,7 @@ export async function generateSkinProjections(
       rSkinWide,
       gSkinWide,
       bSkinWide,
+      ySkinMid,
       ySkinWide,
       ySkinMacro,
       mask,
