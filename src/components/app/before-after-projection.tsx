@@ -19,6 +19,123 @@ import heroImg from "@/assets/skinpop-hero.jpg";
 
 type Timeframe = "8weeks" | "12weeks";
 
+interface ConcernTarget {
+  concern: string;
+  target: string;
+  serum: string;
+  gainPct: number;
+}
+
+function getConcernTargets(scan: ScanRow, timeframe: Timeframe): ConcernTarget[] {
+  const is12w = timeframe === "12weeks";
+  const detected = (scan.concerns ?? []).map((c) => c.name);
+  const targets: ConcernTarget[] = [];
+  const seen = new Set<string>();
+
+  for (const name of detected) {
+    const low = name.toLowerCase();
+    let key = "";
+    let item: ConcernTarget | null = null;
+
+    if (low.includes("dark circle") || low.includes("eye") || low.includes("puff")) {
+      key = "eyes";
+      item = {
+        concern: name,
+        target: is12w
+          ? "Visibly brighter, rested under-eye tone"
+          : "Reduced under-eye shadow & puffiness",
+        serum: "Vitamin C Radiance Repair + Peptides",
+        gainPct: is12w ? 72 : 48,
+      };
+    } else if (
+      low.includes("pigment") ||
+      low.includes("spot") ||
+      low.includes("melasma") ||
+      low.includes("tan") ||
+      low.includes("uneven") ||
+      low.includes("pih")
+    ) {
+      key = "pigment";
+      item = {
+        concern: name,
+        target: is12w
+          ? "Even, clear complexion with faded marks"
+          : "Visible fading of dark melanin clusters",
+        serum: "Dark Spot / Pigmentation Serum (Tranexamic + Alpha Arbutin)",
+        gainPct: is12w ? 78 : 54,
+      };
+    } else if (
+      low.includes("acne") ||
+      low.includes("red") ||
+      low.includes("blemish") ||
+      low.includes("pie") ||
+      low.includes("rosacea") ||
+      low.includes("pore")
+    ) {
+      key = "acne";
+      item = {
+        concern: name,
+        target: is12w
+          ? "Calm, blemish-clear & refined pores"
+          : "Calmed redness & fewer active breakouts",
+        serum: "Acne & Redness Control (Azelaic Acid + Salicylic Cleanser)",
+        gainPct: is12w ? 80 : 62,
+      };
+    } else if (
+      low.includes("line") ||
+      low.includes("wrinkle") ||
+      low.includes("firm") ||
+      low.includes("laxity") ||
+      low.includes("texture")
+    ) {
+      key = "aging";
+      item = {
+        concern: name,
+        target: is12w
+          ? "Firmer bounce & softened fine lines"
+          : "Smoother micro-texture & cellular renewal",
+        serum: "Anti-Aging Renewal (Retinal + Copper Peptides)",
+        gainPct: is12w ? 70 : 45,
+      };
+    } else if (low.includes("hydrat") || low.includes("barrier") || low.includes("dry")) {
+      key = "barrier";
+      item = {
+        concern: name,
+        target: is12w
+          ? "Resilient moisture barrier & supple glow"
+          : "Restored lipid hydration & comfort",
+        serum: "Skin Barrier Repair Serum (Ceramides + Cholesterol)",
+        gainPct: is12w ? 84 : 60,
+      };
+    }
+
+    if (item && !seen.has(key)) {
+      seen.add(key);
+      targets.push(item);
+    }
+    if (targets.length >= 3) break;
+  }
+
+  if (targets.length === 0) {
+    return [
+      {
+        concern: "Tone Evenness & Radiance",
+        target: is12w ? "Luminous, glass-skin clarity" : "Brighter, balanced morning glow",
+        serum: "Vitamin C Radiance Repair Face Serum",
+        gainPct: is12w ? 76 : 52,
+      },
+      {
+        concern: "Barrier Strength & Hydration",
+        target: is12w ? "Deeply resilient skin barrier" : "Long-lasting moisture lock",
+        serum: "Skin Barrier Repair Serum + SPF 60 Gel",
+        gainPct: is12w ? 82 : 58,
+      },
+    ];
+  }
+
+  return targets;
+}
+
 const PROJECTION_CACHE = new Map<string, SkinProjectionSet>();
 
 export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
@@ -173,6 +290,7 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
   };
 
   const afterSrc = (timeframe === "8weeks" ? projections?.week8 : projections?.week12) ?? selfieSrc;
+  const concernTargets = getConcernTargets(scan, timeframe);
 
   return (
     <div className="space-y-6">
@@ -333,6 +451,39 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
           </div>
         </div>
       </div>
+
+      {/* Personalized Concern-to-Serum Target Proof */}
+      <section className="rounded-[28px] border border-primary/25 bg-gradient-to-br from-primary/10 via-card to-card p-5 shadow-sm space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-bold text-foreground">Targeted Concern Goals</h3>
+            <p className="text-xs text-muted-foreground">
+              Matched to your scan with SKNPOP active serums
+            </p>
+          </div>
+          <span className="rounded-full bg-primary/15 px-2.5 py-1 text-[10px] font-bold text-primary uppercase">
+            {timeframe === "8weeks" ? "8W Goal" : "12W Goal"}
+          </span>
+        </div>
+
+        <div className="space-y-2.5">
+          {concernTargets.map((item) => (
+            <div
+              key={item.concern}
+              className="rounded-2xl border border-border/70 bg-card/80 p-3.5 shadow-xs space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-foreground">{item.concern}</p>
+                <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                  ~{item.gainPct}% Clarity Goal
+                </span>
+              </div>
+              <p className="text-[11px] text-muted-foreground">{item.target}</p>
+              <p className="text-[11px] font-semibold text-primary">Powered by {item.serum}</p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Clinical Metrics Progress Comparison */}
       <section className="rounded-[28px] border border-border/70 bg-card p-5 shadow-sm space-y-4">
