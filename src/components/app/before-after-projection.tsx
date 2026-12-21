@@ -3,22 +3,23 @@ import {
   Sparkles,
   Calendar,
   TrendingUp,
-  CheckCircle2,
   ArrowRight,
   ShieldCheck,
-  Droplets,
-  Layers,
   Sparkle,
   Clock,
   ShoppingBag,
+  Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Link } from "@tanstack/react-router";
-import type { ScanRow } from "@/lib/skin-analysis.functions";
+import { getCachedLatestScan, type ScanRow } from "@/lib/skin-analysis.functions";
+import { generateSkinProjections, type SkinProjectionSet } from "@/lib/skin-retouch";
 import { normalizeMetrics, METRIC_META, METRIC_ORDER } from "./metric-tokens";
 import heroImg from "@/assets/skinpop-hero.jpg";
 
 type Timeframe = "8weeks" | "12weeks";
+
+const PROJECTION_CACHE = new Map<string, SkinProjectionSet>();
 
 export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
   const [timeframe, setTimeframe] = useState<Timeframe>("8weeks");
@@ -26,14 +27,25 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
   const [isDragging, setIsDragging] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Retrieve user's uploaded selfie from session storage if available
+  // Retrieve user's uploaded selfie ONLY if it belongs to this scan
   const [selfieSrc, setSelfieSrc] = useState<string | null>(null);
   const [isReferencePhoto, setIsReferencePhoto] = useState(false);
+  const [projections, setProjections] = useState<SkinProjectionSet | null>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
 
   useEffect(() => {
     try {
       const stored = sessionStorage.getItem("skinpop:lastScan");
-      if (stored && stored.startsWith("data:image/")) {
+      const cached = getCachedLatestScan();
+      const fpRow = (scan as ScanRow & { face_fingerprint_hash?: string | null })
+        .face_fingerprint_hash;
+      const storedFp = sessionStorage.getItem("skinpop:lastScanFingerprint");
+
+      const matchesCurrentScan =
+        Boolean(stored && stored.startsWith("data:image/")) &&
+        (cached?.id === scan.id || (Boolean(fpRow) && Boolean(storedFp) && fpRow === storedFp));
+
+      if (matchesCurrentScan && stored) {
         setSelfieSrc(stored);
         setIsReferencePhoto(false);
       } else {
@@ -44,7 +56,45 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
       setSelfieSrc(heroImg);
       setIsReferencePhoto(true);
     }
-  }, []);
+  }, [scan]);
+
+  // Run client-side targeted pixel retouching (under-eye + pigmentation + redness)
+  useEffect(() => {
+    if (!selfieSrc) return;
+    const cacheKey = `${scan.id}:${selfieSrc.slice(0, 64)}:${selfieSrc.length}`;
+    const existing = PROJECTION_CACHE.get(cacheKey);
+    if (existing) {
+      setProjections(existing);
+      setIsGenerating(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsGenerating(true);
+
+    // Yield one frame so UI opens smoothly without blocking touch/render
+    const rafId = requestAnimationFrame(() => {
+      generateSkinProjections(selfieSrc, scan.concerns)
+        .then((res) => {
+          if (cancelled) return;
+          if (PROJECTION_CACHE.size >= 6) {
+            const firstKey = PROJECTION_CACHE.keys().next().value;
+            if (firstKey) PROJECTION_CACHE.delete(firstKey);
+          }
+          PROJECTION_CACHE.set(cacheKey, res);
+          setProjections(res);
+          setIsGenerating(false);
+        })
+        .catch(() => {
+          if (!cancelled) setIsGenerating(false);
+        });
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [selfieSrc, scan.id, scan.concerns]);
 
   const metrics = normalizeMetrics(scan.metrics);
 
@@ -122,6 +172,8 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
     ),
   };
 
+  const afterSrc = (timeframe === "8weeks" ? projections?.week8 : projections?.week12) ?? selfieSrc;
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
@@ -132,13 +184,13 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-base font-bold text-foreground">Before & After Projection</h2>
+              <h2 className="text-base font-bold text-foreground">AI Target Preview</h2>
               <span className="rounded-full bg-primary/20 px-2 py-0.5 text-[10px] font-bold text-primary uppercase tracking-wider">
-                AI Preview
+                Routine Goal
               </span>
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Projected clinical transformation with consistent SKNPOP serum routine
+              Simulated target preview with consistent SKNPOP serum routine
             </p>
           </div>
         </div>
@@ -154,7 +206,7 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            <Calendar className="h-3.5 w-3.5" />8 Weeks Projection
+            <Calendar className="h-3.5 w-3.5" />8 Weeks Goal
           </button>
           <button
             type="button"
@@ -166,7 +218,7 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
             }`}
           >
             <Sparkle className="h-3.5 w-3.5 text-primary" />
-            12 Weeks (Peak Glow)
+            12 Weeks (Peak Target)
           </button>
         </div>
       </div>
@@ -176,14 +228,14 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
         <div className="flex items-center justify-between text-xs">
           <div className="flex items-center gap-1.5 font-bold text-muted-foreground">
             <span className="inline-block h-2 w-2 rounded-full bg-muted-foreground/60" />
-            Before (Day 0)
+            Current (Day 0)
           </div>
           <div className="flex items-center gap-1 text-[11px] text-muted-foreground italic">
             Drag slider left or right ⟷
           </div>
           <div className="flex items-center gap-1.5 font-bold text-primary">
             <span className="inline-block h-2 w-2 rounded-full bg-primary animate-pulse" />
-            {timeframe === "8weeks" ? "After (Week 8)" : "After (Week 12)"}
+            {timeframe === "8weeks" ? "Week 8 Target" : "Week 12 Target"}
           </div>
         </div>
 
@@ -196,62 +248,48 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
           onPointerCancel={handlePointerUp}
           className="relative aspect-[3/4] w-full max-h-[460px] overflow-hidden rounded-[22px] border border-border/80 select-none cursor-ew-resize touch-none shadow-inner bg-black/5"
         >
-          {selfieSrc && (
+          {selfieSrc && afterSrc && (
             <>
-              {/* Layer 1: Enhanced After Image (Bottom full width) */}
-              <div
-                className="absolute inset-0 h-full w-full overflow-hidden"
-                style={{
-                  filter:
-                    timeframe === "8weeks"
-                      ? "brightness(1.05) contrast(1.03) saturate(1.05)"
-                      : "brightness(1.08) contrast(1.05) saturate(1.08)",
-                }}
-              >
+              {/* Layer 1: Retouched Target Image (full frame underneath, zero CSS washout) */}
+              <div className="absolute inset-0 h-full w-full overflow-hidden">
                 <img
-                  src={selfieSrc}
-                  alt="Projected transformed skin"
+                  src={afterSrc}
+                  alt="Projected target skin"
                   className="h-full w-full object-cover"
                 />
-                {/* Clinical skin smoothing & glow overlay */}
-                <div
-                  className="absolute inset-0 pointer-events-none transition-opacity duration-300"
-                  style={{
-                    background:
-                      timeframe === "8weeks"
-                        ? "radial-gradient(ellipse at 50% 40%, rgba(255,255,255,0.14) 0%, rgba(244,114,182,0.06) 60%, rgba(0,0,0,0) 100%)"
-                        : "radial-gradient(ellipse at 50% 35%, rgba(255,255,255,0.22) 0%, rgba(251,191,36,0.07) 50%, rgba(0,0,0,0) 100%)",
-                    mixBlendMode: "soft-light",
-                  }}
-                />
-                {/* After Badge */}
-                <div className="absolute right-3 top-3 rounded-full bg-primary/90 px-2.5 py-1 text-[11px] font-bold text-primary-foreground shadow-md backdrop-blur-md">
-                  ✨{" "}
-                  {timeframe === "8weeks" ? "Week 8 Projection" : "Week 12 Maximum Transformation"}
+                {/* Target Badge */}
+                <div className="absolute right-3 top-3 flex items-center gap-1.5 rounded-full bg-primary/90 px-2.5 py-1 text-[11px] font-bold text-primary-foreground shadow-md backdrop-blur-md">
+                  {isGenerating ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" /> Refining zones…
+                    </>
+                  ) : (
+                    <>✨ {timeframe === "8weeks" ? "Week 8 Target" : "Week 12 Peak Target"}</>
+                  )}
                 </div>
               </div>
 
-              {/* Layer 2: Original Before Image (Clipped by slider position) */}
+              {/* Layer 2: Original Day 0 Image (sub-pixel clipPath aligned) */}
               <div
-                className="absolute inset-y-0 left-0 overflow-hidden border-r-2 border-white/90 shadow-[0_0_15px_rgba(0,0,0,0.4)]"
-                style={{ width: `${sliderPos}%` }}
+                className="absolute inset-0 h-full w-full overflow-hidden"
+                style={{ clipPath: `inset(0 ${100 - sliderPos}% 0 0)` }}
               >
-                <div
-                  className="relative h-full"
-                  style={{ width: containerRef.current?.clientWidth ?? "100%" }}
-                >
-                  <img
-                    src={selfieSrc}
-                    alt="Current skin scan"
-                    className="h-full w-full object-cover"
-                    style={{ width: containerRef.current?.clientWidth ?? "100%" }}
-                  />
-                  {/* Before Badge */}
-                  <div className="absolute left-3 top-3 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-bold text-white shadow-md backdrop-blur-md">
-                    Day 0 (Initial Scan)
-                  </div>
+                <img
+                  src={selfieSrc}
+                  alt="Current skin scan"
+                  className="h-full w-full object-cover"
+                />
+                {/* Current Badge */}
+                <div className="absolute left-3 top-3 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-bold text-white shadow-md backdrop-blur-md">
+                  Day 0 (Current)
                 </div>
               </div>
+
+              {/* Vertical Divider Line */}
+              <div
+                className="pointer-events-none absolute inset-y-0 w-0.5 -ml-[1px] bg-white/95 shadow-[0_0_12px_rgba(0,0,0,0.45)]"
+                style={{ left: `${sliderPos}%` }}
+              />
 
               {/* Slider Handle Divider */}
               <div
@@ -266,11 +304,11 @@ export function BeforeAfterProjection({ scan }: { scan: ScanRow }) {
           )}
         </div>
 
-        {isReferencePhoto && (
-          <p className="text-[11px] text-center text-muted-foreground italic">
-            * Displaying visual projection on clinical skin model reference
-          </p>
-        )}
+        <p className="text-[11px] text-center text-muted-foreground italic">
+          {isReferencePhoto
+            ? "* Showing clinical reference preview (selfie from past scans is not stored on server for privacy)."
+            : "* Target preview simulation targeting dark circles, pigmentation & uneven tone with consistent routine."}
+        </p>
 
         {/* Score comparison callout */}
         <div className="grid grid-cols-2 gap-3 pt-1">
