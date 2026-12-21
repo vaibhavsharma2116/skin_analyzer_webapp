@@ -267,17 +267,17 @@ function analyzeFaceAndSkinTone(
           valid: false,
         };
 
-  // Detect eye row dynamically inside upper portion of face oval
-  const eyeSearchTop = Math.max(4, Math.floor(cy - ry * 0.42));
-  const eyeSearchBottom = Math.min(height - 4, Math.floor(cy + ry * 0.05));
-  let bestEyeRow = Math.round(cy - ry * 0.16);
+  // Detect eye row (skipping high eyebrow arch so we lock on eyes/lashline cleanly)
+  const eyeSearchTop = Math.max(4, Math.floor(cy - ry * 0.25));
+  const eyeSearchBottom = Math.min(height - 4, Math.floor(cy + ry * 0.04));
+  let bestEyeRow = Math.round(cy - ry * 0.14);
   let bestRowScore = -1;
 
   for (let y = eyeSearchTop; y < eyeSearchBottom; y += 2) {
-    const lx1 = Math.max(2, Math.floor(cx - rx * 0.56));
+    const lx1 = Math.max(2, Math.floor(cx - rx * 0.54));
     const lx2 = Math.max(lx1 + 2, Math.floor(cx - rx * 0.16));
     const rx1 = Math.min(width - 4, Math.floor(cx + rx * 0.16));
-    const rx2 = Math.min(width - 2, Math.floor(cx + rx * 0.56));
+    const rx2 = Math.min(width - 2, Math.floor(cx + rx * 0.54));
 
     let lDark = 0;
     let rDark = 0;
@@ -303,9 +303,9 @@ function analyzeFaceAndSkinTone(
     ry,
     leftEyeX: cx - rx * 0.34,
     rightEyeX: cx + rx * 0.34,
-    underEyeY: bestEyeRow + ry * 0.145,
-    eyeRx: rx * 0.24,
-    eyeRy: ry * 0.14,
+    underEyeY: bestEyeRow + ry * 0.155,
+    eyeRx: rx * 0.28,
+    eyeRy: ry * 0.16,
   };
 
   return { face, ref };
@@ -427,11 +427,11 @@ function renderSharpToneProjection(
   const refNormG = ref.refG / refSum;
   const refNormB = ref.refB / refSum;
 
-  const spotLiftStrength = clamp01(0.42 * stageFactor * weights.pigmentation);
-  const macroSpotStrength = clamp01(0.24 * stageFactor * weights.pigmentation);
-  const underEyeLiftStrength = clamp01(0.5 * stageFactor * weights.darkCircles);
-  const rednessStrength = clamp01(0.58 * stageFactor * weights.redness);
-  const chromaAlignStrength = clamp01(0.32 * stageFactor * weights.pigmentation);
+  const spotLiftStrength = clamp01(0.62 * stageFactor * weights.pigmentation);
+  const macroSpotStrength = clamp01(0.42 * stageFactor * weights.pigmentation);
+  const underEyeLiftStrength = clamp01(0.68 * stageFactor * weights.darkCircles);
+  const rednessStrength = clamp01(0.68 * stageFactor * weights.redness);
+  const chromaAlignStrength = clamp01(0.42 * stageFactor * weights.pigmentation);
 
   for (let i = 0; i < total; i++) {
     const idx = i * 4;
@@ -458,37 +458,40 @@ function renderSharpToneProjection(
       continue;
     }
 
+    // Highlight guard prevents already bright areas from clipping white
+    const highlightGuard = 1 - smoothstep(182, 232, origY);
+
     // Compute desired luminance gain purely from masked healthy skin neighbors
     let targetY = origY;
 
     // 1. Dark-spot & localized hyperpigmentation shadow lifting
     const localDeficit = ySkinWide[i] - origY;
-    if (localDeficit > 2.5) {
-      const ratio = clamp01(localDeficit / 42) * spotLiftStrength;
-      targetY += localDeficit * ratio;
+    if (localDeficit > 2) {
+      const ratio = (0.35 + 0.65 * clamp01(localDeficit / 28)) * spotLiftStrength;
+      targetY += localDeficit * ratio * highlightGuard;
     }
 
     // 2. Broad tan / melasma patch evening toward masked macro skin tone
     const macroDeficit = ySkinMacro[i] - origY;
-    if (macroDeficit > 5) {
-      const macroRatio = clamp01(macroDeficit / 54) * macroSpotStrength;
-      targetY += macroDeficit * macroRatio;
+    if (macroDeficit > 3.5) {
+      const macroRatio = (0.3 + 0.7 * clamp01(macroDeficit / 36)) * macroSpotStrength;
+      targetY += macroDeficit * macroRatio * highlightGuard;
     }
 
     // 3. Targeted under-eye dark circle lift toward healthy cheek brightness
     const eyeW = underEyeMask[i];
     if (eyeW > 0.02) {
-      const healthyCheekY = Math.max(ySkinMacro[i], ref.refY * 0.94);
+      const healthyCheekY = Math.max(ySkinMacro[i], ref.refY * 0.98);
       const eyeDeficit = healthyCheekY - targetY;
       if (eyeDeficit > 2) {
-        const sev = clamp01(eyeDeficit / 38);
-        targetY += eyeDeficit * eyeW * underEyeLiftStrength * (0.5 + 0.5 * sev);
+        const sev = clamp01(eyeDeficit / 32);
+        targetY += eyeDeficit * eyeW * underEyeLiftStrength * (0.45 + 0.55 * sev) * highlightGuard;
       }
     }
 
     // Apply multiplicative luminance gain -> preserves 100.0% of fine pores & pixel sharpness!
     const rawGain = targetY / origY;
-    const clampedGain = Math.max(1.0, Math.min(1.28, rawGain));
+    const clampedGain = Math.max(1.0, Math.min(1.36, rawGain));
     const gain = 1 + (clampedGain - 1) * m;
 
     let r = origR * gain;
